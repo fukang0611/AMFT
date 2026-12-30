@@ -2,7 +2,7 @@ import Foundation
 
 let fm = FileManager.default
 func fail(_ reason: String) -> NSError {
-  NSError(domain: "DuQiao", code: 1, userInfo: [NSLocalizedDescriptionKey: reason])
+  NSError(domain: "AMFT", code: 1, userInfo: [NSLocalizedDescriptionKey: reason])
 }
 func quote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 let adbPath =
@@ -10,7 +10,9 @@ let adbPath =
     "/opt/homebrew/bin/adb", "/usr/local/bin/adb",
     NSHomeDirectory() + "/Library/Android/sdk/platform-tools/adb",
   ].first(where: fm.isExecutableFile(atPath:)) ?? "/opt/homebrew/bin/adb"
-@discardableResult func adb(_ args: [String], input: String? = nil, timeout: Double = 15) throws
+@discardableResult func adb(
+  _ args: [String], input: String? = nil, timeout: Double = 15, previewTask: PreviewTask? = nil
+) throws
   -> String
 {
   let p = Process()
@@ -22,6 +24,7 @@ let adbPath =
   p.standardError = out
   p.standardInput = stdin
   try p.run()
+  previewTask?.attach(p)
   if let input { stdin.fileHandleForWriting.write(Data((input + "\n").utf8)) }
   stdin.fileHandleForWriting.closeFile()
   if timeout > 0 {
@@ -81,7 +84,7 @@ struct Device: Equatable {
   }
   func upload(_ src: URL, to dir: String) throws {
     let dest = quote(dir + "/" + src.lastPathComponent)
-    let stage = dir + "/.duqiao-" + UUID().uuidString
+    let stage = dir + "/.amft-" + UUID().uuidString
     let tmp = quote(stage)
     let check = "if [ -e \(dest) ] || [ -L \(dest) ]; then echo '同名项目已存在，未覆盖'; exit 1; fi"
     try shell(check)
@@ -106,12 +109,12 @@ struct Device: Equatable {
       throw error
     }
   }
-  func download(_ e: Entry, to dest: URL) throws {
+  func download(_ e: Entry, to dest: URL, previewTask: PreviewTask? = nil) throws {
     guard !fm.fileExists(atPath: dest.path) else { throw fail("同名项目已存在，未覆盖") }
     let tmp = dest.deletingLastPathComponent().appendingPathComponent(
-      ".duqiao-" + UUID().uuidString)
+      ".amft-" + UUID().uuidString)
     defer { try? fm.removeItem(at: tmp) }
-    try run(["pull", e.path, tmp.path], timeout: 0)
+    try adb(["-s", id, "pull", e.path, tmp.path], timeout: 0, previewTask: previewTask)
     if !e.folder,
       (try fm.attributesOfItem(atPath: tmp.path)[.size] as? NSNumber)?.int64Value != e.size
     {

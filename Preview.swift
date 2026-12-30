@@ -90,6 +90,23 @@ extension Browser {
     }
     guard previewable, let d = device, !loadingPreview else { return }
     let e = visible[table.selectedRow]
+    if let cached = inspector.file, inspector.current?.path == e.path {
+      let dir = fm.temporaryDirectory.appendingPathComponent("AMFT-window-" + UUID().uuidString)
+      let copy = dir.appendingPathComponent(e.name)
+      do {
+        try fm.createDirectory(
+          at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try fm.linkItem(at: cached, to: copy)
+        inspector.player?.pause()
+        preview = QuickWindow(file: copy, cache: dir)
+        return
+      } catch { try? fm.removeItem(at: dir) }
+    }
+    if inspector.task != nil || (inspector.delay != nil && inspector.current?.size ?? 0 > 0) {
+      inspector.expandOnLoad = true
+      if inspector.task == nil { inspector.fetch() }
+      return
+    }
     let size = ByteCountFormatter.string(fromByteCount: e.size, countStyle: .file)
     if e.size > 100 * 1024 * 1024 {
       let a = NSAlert()
@@ -99,7 +116,7 @@ extension Browser {
       a.addButton(withTitle: "取消")
       guard a.runModal() == .alertFirstButtonReturn else { return }
     }
-    let folder = fm.temporaryDirectory.appendingPathComponent("DuQiao-preview-" + UUID().uuidString)
+    let folder = fm.temporaryDirectory.appendingPathComponent("AMFT-preview-" + UUID().uuidString)
     let file = folder.appendingPathComponent(e.name)
     let token = generation
     loadingPreview = true

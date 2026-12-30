@@ -5,19 +5,19 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleExecutable</key>
-	<string>DuQiao</string>
+	<string>AMFT</string>
 	<key>CFBundleIconFile</key>
-	<string>DuQiao</string>
+	<string>AMFT</string>
 	<key>CFBundleIdentifier</key>
 	<string>local.duqiao.transfer</string>
 	<key>CFBundleName</key>
-	<string>渡桥</string>
+	<string>AMFT</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1.0</string>
+	<string>1.2.0</string>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>3</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSLocalNetworkUsageDescription</key>

@@ -50,18 +50,25 @@ final class Browser: NSObject, @unchecked Sendable, NSApplicationDelegate, NSWin
   NSTableViewDataSource, NSTableViewDelegate, NSFilePromiseProviderDelegate, NSSearchFieldDelegate
 {
   let window = NSWindow(
-    contentRect: NSRect(x: 0, y: 0, width: 1020, height: 660),
+    contentRect: NSRect(x: 0, y: 0, width: 1160, height: 660),
     styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
   var preview: QuickWindow?, loadingPreview = false, records = [String](),
     historyPopover: NSPopover?
   var historyButton = NSButton(), eye = NSButton(), wifi = NSButton()
   let offline = CommandLine.arguments.contains("--offline")
   let welcome = NSStackView()
-  let table = FileTable(), picker = NSPopUpButton(), search = NSSearchField(),
+  let phone = SidebarButton("未连接设备", "iphone", device: true)
+  var phones =
+    (try? JSONDecoder().decode(
+      [KnownPhone].self, from: UserDefaults.standard.data(forKey: "recentPhones") ?? Data())) ?? []
+  var identities = [String: String]()
+  let inspector = Inspector(frame: .zero)
+  var toggle = NSButton(), panelEnabled = !UserDefaults.standard.bool(forKey: "hideInspector")
+  let table = FileTable(), search = NSSearchField(),
     crumb = NSStackView(), status = text("正在检查 USB 与 Wi-Fi…", 12), count = text("", 12),
     spinner = NSProgressIndicator(), hint = text("", 15, .medium)
   var devices = [Device](), device: Device?, entries = [Entry](), visible = [Entry](),
-    dir = "/sdcard", history = [String](), future = [String](), links = [NSButton]()
+    dir = "/sdcard", history = [String](), future = [String](), links = [SidebarButton]()
   var prev = NSButton(), next = NSButton(), up = NSButton(), send = NSButton(), save = NSButton()
   var generation = 0, polling = false, busy = 0, preferred: String?, hidden = false, ready = false
   var temporary = UserDefaults.standard.dictionary(forKey: "hotspot") as? [String: String] ?? [:] {
@@ -78,10 +85,18 @@ final class Browser: NSObject, @unchecked Sendable, NSApplicationDelegate, NSWin
     b.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
     return b
   }
+  @objc func aboutAMFT() {
+    NSApp.orderFrontStandardAboutPanel(options: [
+      .applicationName: "AMFT",
+      .credits: NSAttributedString(
+        string: "Android Mac File Transfer",
+        attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor]),
+    ])
+  }
   func applicationDidFinishLaunching(_ n: Notification) {
     let menu = NSMenu()
     for (name, items) in [
-      ("渡桥", [("关于渡桥", "orderFrontStandardAboutPanel:", ""), ("退出渡桥", "terminate:", "q")]),
+      ("AMFT", [("关于 AMFT", "aboutAMFT", ""), ("退出 AMFT", "terminate:", "q")]),
       (
         "编辑",
         [
@@ -103,12 +118,12 @@ final class Browser: NSObject, @unchecked Sendable, NSApplicationDelegate, NSWin
       for (title, key, shortcut) in items {
         let m = sub.addItem(
           withTitle: title, action: NSSelectorFromString(key), keyEquivalent: shortcut)
-        if name == "浏览" { m.target = self }
+        if name == "浏览" || key == "aboutAMFT" { m.target = self }
       }
     }
     NSApp.mainMenu = menu
-    window.title = "渡桥"
-    window.minSize = NSSize(width: 910, height: 550)
+    window.title = "AMFT · Android Mac File Transfer"
+    window.minSize = NSSize(width: 910, height: 610)
     window.center()
     window.setFrameAutosaveName("DuQiaoBrowser")
     window.isReleasedWhenClosed = false
@@ -117,36 +132,30 @@ final class Browser: NSObject, @unchecked Sendable, NSApplicationDelegate, NSWin
     sidebar.material = .sidebar
     sidebar.state = .active
     sidebar.widthAnchor.constraint(equalToConstant: 206).isActive = true
-    let title = text("渡桥", 20, .bold)
+    let title = text("AMFT", 20, .bold)
     let logo = NSImageView(image: NSApp.applicationIconImage)
     logo.imageScaling = .scaleProportionallyUpOrDown
     logo.widthAnchor.constraint(equalToConstant: 42).isActive = true
     logo.heightAnchor.constraint(equalToConstant: 42).isActive = true
-    let tag = text("DUQIAO", 10, .medium)
+    let tag = text("Android Mac File Transfer", 10, .medium)
     tag.textColor = .secondaryLabelColor
     let side = stack(
       [
         stack([logo, stack([title, tag], vertical: true, gap: 0)]), text("连接设备", 11, .semibold),
-        picker,
-      ], vertical: true, gap: 11)
-    picker.widthAnchor.constraint(equalToConstant: 178).isActive = true
-    picker.target = self
-    picker.action = #selector(choose)
+        phone,
+      ], vertical: true, gap: 10)
+    phone.target = self
+    phone.action = #selector(selectDevice)
     wifi = button("无线连接…", "wifi", #selector(wireless))
     wifi.widthAnchor.constraint(equalToConstant: 178).isActive = true
     side.addArrangedSubview(wifi)
     side.setCustomSpacing(25, after: wifi)
     side.addArrangedSubview(text("个人收藏", 11, .semibold))
     for (i, item) in destinations.enumerated() {
-      let b = button("  " + item.0, item.1, #selector(favorite(_:)))
+      let b = SidebarButton(item.0, item.1)
+      b.target = self
+      b.action = #selector(favorite(_:))
       b.tag = i
-      b.isBordered = false
-      b.alignment = .left
-      b.contentTintColor = .labelColor
-      b.widthAnchor.constraint(equalToConstant: 178).isActive = true
-      b.heightAnchor.constraint(equalToConstant: 30).isActive = true
-      b.wantsLayer = true
-      b.layer?.cornerRadius = 7
       side.addArrangedSubview(b)
       side.setCustomSpacing(3, after: b)
       links.append(b)
@@ -171,7 +180,11 @@ final class Browser: NSObject, @unchecked Sendable, NSApplicationDelegate, NSWin
     search.widthAnchor.constraint(equalToConstant: 168).isActive = true
     eye = button("", "eye", #selector(quickLook))
     eye.toolTip = "快速查看 · 空格"
-    let bar = stack([prev, next, up, refresh, NSView(), eye, send, save, search])
+    toggle = button("", "sidebar.right", #selector(togglePanel))
+    inspector.browser = self
+    inspector.closeButton.target = self
+    inspector.closeButton.action = #selector(togglePanel)
+    let bar = stack([prev, next, up, refresh, NSView(), eye, send, save, search, toggle])
     table.browser = self
     let scroll = NSScrollView()
     scroll.documentView = table
@@ -224,8 +237,8 @@ final class Browser: NSObject, @unchecked Sendable, NSApplicationDelegate, NSWin
     let heading = offline ? "已暂停设备连接" : missing ? "需要 Android 平台工具" : "连接你的 Android 设备"
     let explain =
       offline
-      ? "重新打开渡桥即可恢复设备检测。"
-      : missing ? "安装 Android SDK Platform Tools 后重新打开渡桥。" : "用数据线连接手机，解锁并允许 USB 调试。"
+      ? "重新打开 AMFT 即可恢复设备检测。"
+      : missing ? "安装 Android SDK Platform Tools 后重新打开 AMFT 。" : "用数据线连接手机，解锁并允许 USB 调试。"
     welcome.addArrangedSubview(text(heading, 21, .semibold))
     let guide = text(explain, 14)
     guide.textColor = .secondaryLabelColor
@@ -251,8 +264,13 @@ final class Browser: NSObject, @unchecked Sendable, NSApplicationDelegate, NSWin
     status.textColor = .secondaryLabelColor
     count.textColor = .secondaryLabelColor
     let bottom = stack([spinner, status, NSView(), count])
-    let main = stack([bar, crumb, area, bottom], vertical: true, gap: 12)
-    for v in [bar, area, bottom] {
+    let center = stack([area, inspector], gap: 10)
+    center.alignment = .height
+    center.distribution = .fill
+    inspector.widthAnchor.constraint(equalToConstant: 302).isActive = true
+    area.widthAnchor.constraint(greaterThanOrEqualToConstant: 290).isActive = true
+    let main = stack([bar, crumb, center, bottom], vertical: true, gap: 12)
+    for v in [bar, center, bottom] {
       v.widthAnchor.constraint(equalTo: main.widthAnchor).isActive = true
     }
     crumb.heightAnchor.constraint(equalToConstant: 22).isActive = true
@@ -274,7 +292,7 @@ final class Browser: NSObject, @unchecked Sendable, NSApplicationDelegate, NSWin
 
     window.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
-    picker.addItem(withTitle: "未连接")
+    updateDeviceButton()
     render()
     if offline {
       status.stringValue = "离线模式"
@@ -303,6 +321,7 @@ final class Browser: NSObject, @unchecked Sendable, NSApplicationDelegate, NSWin
       window.makeKeyAndOrderFront(nil)
       return .terminateCancel
     }
+    inspector.reset()
     preview?.close()
     for (usb, endpoint) in temporary {
       if let d = devices.first(where: { $0.id == usb || $0.id == endpoint }),
@@ -323,26 +342,36 @@ final class Browser: NSObject, @unchecked Sendable, NSApplicationDelegate, NSWin
     guard !offline else { return }
     guard !polling else { return }
     polling = true
+    let previous = identities
     DispatchQueue.global().async {
       let r = Result { try Device.all() }
+      let keys = Dictionary(
+        ((try? r.get()) ?? []).map { d -> (String, String) in
+          if let key = previous[d.id] { return (d.id, key) }
+          let serial =
+            d.usb
+            ? d.id
+            : ((try? d.run(["shell", "getprop", "ro.serialno"], timeout: 3)) ?? "")
+              .trimmingCharacters(in: .whitespacesAndNewlines)
+          return (d.id, KnownPhone.keyFor(serial.isEmpty || serial == "unknown" ? d.id : serial))
+        }, uniquingKeysWith: { first, _ in first })
       DispatchQueue.main.async {
         self.polling = false
         if case .failure(let e) = r { self.status.stringValue = e.localizedDescription }
         let list = (try? r.get()) ?? []
         guard list != self.devices || self.preferred != nil else { return }
         self.devices = list
-        self.picker.removeAllItems()
-        if list.isEmpty { self.picker.addItem(withTitle: "未连接") }
-        for d in list {
-          self.picker.menu?.addItem(withTitle: d.label, action: nil, keyEquivalent: "").toolTip =
-            d.id
-        }
+        self.identities = keys
+        for d in list where previous[d.id] == nil { self.remember(d) }
         let choice =
           list.first { $0.id == self.preferred } ?? list.first { $0 == self.device } ?? list.first {
             $0.usb
           } ?? list.first
         self.preferred = nil
-        if let choice { self.picker.selectItem(at: list.firstIndex(of: choice)!) }
+        defer {
+          if let choice { self.remember(choice) }
+          self.updateDeviceButton()
+        }
         if choice != self.device {
           if let current = self.device, let choice,
             self.temporary[current.id] == choice.id || self.temporary[choice.id] == current.id
@@ -356,10 +385,11 @@ final class Browser: NSObject, @unchecked Sendable, NSApplicationDelegate, NSWin
       }
     }
   }
-  @objc func choose() {
-    if devices.indices.contains(picker.indexOfSelectedItem) {
-      switchTo(devices[picker.indexOfSelectedItem])
-    }
+  @objc func choose(_ sender: NSMenuItem) {
+    guard let d = devices.first(where: { $0.id == sender.toolTip }) else { return }
+    remember(d)
+    if d != device { switchTo(d) }
+    updateDeviceButton()
   }
   func switchTo(_ d: Device?) {
     preview?.close()
@@ -436,11 +466,7 @@ final class Browser: NSObject, @unchecked Sendable, NSApplicationDelegate, NSWin
     next.isEnabled = !future.isEmpty
     up.isEnabled = dir != "/sdcard"
     send.isEnabled = ready
-    for b in links {
-      b.layer?.backgroundColor =
-        dir == "/sdcard" + destinations[b.tag].2
-        ? NSColor.controlAccentColor.withAlphaComponent(0.15).cgColor : nil
-    }
+    for b in links { b.select(dir == "/sdcard" + destinations[b.tag].2, enabled: device != nil) }
     crumb.arrangedSubviews.forEach { $0.removeFromSuperview() }
     let parts = dir.split(separator: "/")
     for i in parts.indices where i == 0 || i >= parts.count - 3 {
@@ -475,9 +501,10 @@ final class Browser: NSObject, @unchecked Sendable, NSApplicationDelegate, NSWin
     welcome.isHidden = device != nil
     crumb.isHidden = device == nil
     table.enclosingScrollView?.isHidden = device == nil
-    picker.isEnabled = device != nil
+    updateDeviceButton()
+    updateInspector()
     search.isEnabled = device != nil
-    for b in links { b.isEnabled = device != nil }
+
     hint.isHidden = device == nil || !visible.isEmpty
     hint.stringValue =
       device == nil
@@ -510,7 +537,10 @@ final class Browser: NSObject, @unchecked Sendable, NSApplicationDelegate, NSWin
       }
     }
   }
-  func tableViewSelectionDidChange(_ n: Notification) { updateCount() }
+  func tableViewSelectionDidChange(_ n: Notification) {
+    updateCount()
+    updateInspector()
+  }
   func tableView(_ t: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) { render() }
   func numberOfRows(in t: NSTableView) -> Int { visible.count }
   func tableView(_ t: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
@@ -524,7 +554,7 @@ final class Browser: NSObject, @unchecked Sendable, NSApplicationDelegate, NSWin
       img.widthAnchor.constraint(equalToConstant: 22).isActive = true
       img.heightAnchor.constraint(equalToConstant: 22).isActive = true
       img.imageScaling = .scaleProportionallyUpOrDown
-      let s = stack([img, text(e.name)])
+      let s = stack([img, text(e.name)], gap: 8)
       s.toolTip = e.name
       return s
     }
@@ -535,7 +565,15 @@ final class Browser: NSObject, @unchecked Sendable, NSApplicationDelegate, NSWin
           ? (e.folder ? "—" : ByteCountFormatter.string(fromByteCount: e.size, countStyle: .file))
           : kind(e), 12)
     label.textColor = .secondaryLabelColor
-    return label
+    let cell = NSView()
+    cell.addSubview(label)
+    label.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      label.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
+      label.trailingAnchor.constraint(equalTo: cell.trailingAnchor),
+      label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+    ])
+    return cell
   }
   func start(_ label: String) {
     busy += 1
